@@ -198,9 +198,83 @@ def _extract_array(src: str, varname: str):
 
 
 
+
+def _slim_load(repo: Path) -> dict:
+    """경량화(data/*.json 또는 data/site.js 샤드 + data-*.js) 구조에서 DATA를 모은다."""
+    import json as _json
+    dec = _json.JSONDecoder()
+    data = {}
+    sjs = repo / "data" / "site.js"
+    if sjs.is_file():
+        t = sjs.read_text(encoding="utf-8")
+        m = re.search(r"window\.SITE_DATA\s*=\s*\{", t)
+        if m:
+            obj, _ = dec.raw_decode(t, t.index("{", m.start()))
+            data.update(obj)
+        for key, fn in (("places", "places.js"), ("events", "events.js"), ("deals", "deals.js")):
+            p = repo / "data" / fn
+            if p.is_file():
+                tt = p.read_text(encoding="utf-8")
+                mm = re.search(r"window\.SITE_DATA\.%s\s*=\s*" % key, tt)
+                if mm:
+                    try:
+                        v, _ = dec.raw_decode(tt, mm.end())
+                        data[key] = v
+                    except Exception:
+                        pass
+        kids = []
+        for p in sorted((repo / "data").glob("kids-*.js")):
+            tt = p.read_text(encoding="utf-8")
+            mm = re.search(r"window\.SITE_DATA\.kids\s*=\s*", tt)
+            if mm:
+                try:
+                    v, _ = dec.raw_decode(tt, mm.end())
+                    kids.extend(v)
+                except Exception:
+                    pass
+        if kids:
+            data["kids"] = kids
+        for p in sorted(repo.glob("data-*.js")):
+            tt = p.read_text(encoding="utf-8")
+            for mm in re.finditer(r"window\.([A-Za-z0-9_]+)\s*=\s*\[", tt):
+                try:
+                    v, _ = dec.raw_decode(tt, tt.index("[", mm.end() - 1))
+                except Exception:
+                    continue
+                data.setdefault("places", []).extend(v)
+        return data
+    src = (repo / "index.html").read_text(encoding="utf-8")
+    mm = re.search(r"var MAN = (\[.*?\]);", src, re.S)
+    if mm:
+        try:
+            man = _json.loads(mm.group(1))
+        except Exception:
+            man = []
+        for grp in man:
+            for key, path in grp.get("files", []):
+                f = repo / path[2:] if path.startswith("./") else repo / path
+                if f.is_file():
+                    try:
+                        data[key] = _json.loads(f.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+    for p in sorted(repo.glob("data-*.js")):
+        tt = p.read_text(encoding="utf-8")
+        for mm in re.finditer(r"window\.([A-Za-z0-9_]+)\s*=\s*\[", tt):
+            try:
+                v, _ = dec.raw_decode(tt, tt.index("[", mm.end() - 1))
+            except Exception:
+                continue
+            data.setdefault("places", []).extend(v)
+    return data
+
+
 def load_data(repo: Path) -> dict:
     src = (repo / "index.html").read_text(encoding="utf-8")
-    data = _extract_object(src)
+    if "const DATA = __SLIM__.data.DATA" in src or "const DATA = window.SITE_DATA" in src:
+        data = _slim_load(repo)
+    else:
+        data = _extract_object(src)
     # 병의원 데이터가 별도 파일로 분리된 사이트(iksan, jeongeup 등) 병합
     for m in re.finditer(r'<script src="([^"]*data-[^"]+\.js)"', src):
         f = repo / m.group(1)
